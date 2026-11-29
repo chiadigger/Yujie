@@ -18,7 +18,7 @@
 
 【輸出】
 - results_YYYYMMDD.csv  ：每次執行各存一個檔（依日期命名）
-- results.md            ：每次執行「附加」在檔案最後面，不會覆蓋之前的內容
+- results.md            ：每次執行的結果放在檔案「最前面」（最新在最上），舊內容保留在後面，不會覆蓋
 
 【參數】可直接改下面的預設值，或用環境變數覆蓋（GitHub Actions 的 inputs 用）
 """
@@ -239,29 +239,37 @@ def main():
     csv_path = os.path.join(OUT_DIR, f"results_{stamp}.csv")
     df.to_csv(csv_path, index=False, encoding="utf-8-sig")
 
-    # md：附加寫入，不覆蓋
-    with open(MD_FILE, "a", encoding="utf-8") as f:
-        f.write(f"\n## {today.strftime('%Y-%m-%d %H:%M')} 執行結果\n\n")
-        f.write(f"- 條件：股價 >= {MIN_PRICE:g}、投信近 {TRUST_DAYS} 日買超佔成交量 >= {MIN_TRUST_PCT:g}%、"
-                f"依距 {HIGH_DAYS} 日高點跌幅由小到大排序\n")
-        f.write(f"- 加權指數（{mkt['date']:%Y-%m-%d}）：收盤 {mkt['close']:.2f}，"
-                f"{HIGH_DAYS} 日高點 {mkt['high']:.2f}（{mkt['high_date']:%Y-%m-%d}），"
-                f"**回檔 {mkt['dd']:.2f}%**\n")
-        f.write(f"- 共 {len(df)} 檔（回檔小於大盤 {len(df_small)} 檔、回檔大於大盤 {len(df_large)} 檔）\n\n")
-        for title, part in ((f"### A. 回檔小於大盤（< {mkt['dd']:.2f}%）", df_small),
-                            (f"### B. 回檔大於大盤（>= {mkt['dd']:.2f}%）", df_large)):
-            f.write(title + "\n\n")
-            if part.empty:
-                f.write("（無）\n\n")
-            else:
-                f.write(part.drop(columns=["相對大盤"]).to_markdown(index=False) + "\n\n")
-        f.write("---\n")
+    # md：最新的放最前面，舊內容保留在後面（不覆蓋）
+    lines = []
+    lines.append(f"## {today.strftime('%Y-%m-%d %H:%M')} 執行結果\n\n")
+    lines.append(f"- 條件：股價 >= {MIN_PRICE:g}、投信近 {TRUST_DAYS} 日買超佔成交量 >= {MIN_TRUST_PCT:g}%、"
+                 f"依距 {HIGH_DAYS} 日高點跌幅由小到大排序\n")
+    lines.append(f"- 加權指數（{mkt['date']:%Y-%m-%d}）：收盤 {mkt['close']:.2f}，"
+                 f"{HIGH_DAYS} 日高點 {mkt['high']:.2f}（{mkt['high_date']:%Y-%m-%d}），"
+                 f"**回檔 {mkt['dd']:.2f}%**\n")
+    lines.append(f"- 共 {len(df)} 檔（回檔小於大盤 {len(df_small)} 檔、回檔大於大盤 {len(df_large)} 檔）\n\n")
+    for title, part in ((f"### A. 回檔小於大盤（< {mkt['dd']:.2f}%）", df_small),
+                        (f"### B. 回檔大於大盤（>= {mkt['dd']:.2f}%）", df_large)):
+        lines.append(title + "\n\n")
+        if part.empty:
+            lines.append("（無）\n\n")
+        else:
+            lines.append(part.drop(columns=["相對大盤"]).to_markdown(index=False) + "\n\n")
+    lines.append("---\n\n")
+    new_block = "".join(lines)
+
+    old = ""
+    if os.path.exists(MD_FILE):
+        with open(MD_FILE, "r", encoding="utf-8") as f:
+            old = f.read()
+    with open(MD_FILE, "w", encoding="utf-8") as f:
+        f.write(new_block + old)
 
     print(f"\n=== A. 回檔小於大盤（< {mkt['dd']:.2f}%）===")
     print(df_small.to_string() if not df_small.empty else "（無）")
     print(f"\n=== B. 回檔大於大盤（>= {mkt['dd']:.2f}%）===")
     print(df_large.to_string() if not df_large.empty else "（無）")
-    print(f"已輸出 {csv_path}，並附加到 {MD_FILE}")
+    print(f"已輸出 {csv_path}，並寫入 {MD_FILE}（最新在最前面）")
 
 
 if __name__ == "__main__":
