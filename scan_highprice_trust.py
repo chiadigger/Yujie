@@ -11,6 +11,10 @@
    例：近 5 日成交 10,000 張，投信淨買 200 張 → 2.0 %
 3. 排序：距離 HIGH_DAYS(240) 日高點的跌幅 由小到大（跌幅最少的排最前面）
      跌幅% = (240日最高價 - 最新收盤價) / 240日最高價 × 100
+4. 加權指數(^TWII)同樣算出「距 240 日高點回檔%」，並把結果分成兩個區塊：
+     (A) 回檔小於大盤（比大盤抗跌）
+     (B) 回檔大於大盤（比大盤弱）
+   兩個區塊內都是跌幅小的排前面
 
 【輸出】
 - results_YYYYMMDD.csv  ：每次執行各存一個檔（依日期命名）
@@ -132,9 +136,27 @@ def get_trust(date, market):
     return _trust_cache[key]
 
 
+# ---------- 加權指數距 240 日高點回檔 ----------
+def market_drawdown():
+    h = yf.download("^TWII", period="2y", auto_adjust=False, progress=False)
+    if isinstance(h.columns, pd.MultiIndex):
+        h.columns = h.columns.get_level_values(0)
+    h = h.dropna(subset=["Close"])
+    w = h.tail(HIGH_DAYS)
+    close = float(h["Close"].iloc[-1])
+    high = float(w["High"].max())
+    high_date = w["High"].idxmax()
+    dd = (high - close) / high * 100
+    return dict(close=close, high=high, high_date=high_date, dd=dd, date=h.index[-1])
+
+
 # ---------- 3. 主流程 ----------
 def main():
     today = datetime.now()
+    mkt = market_drawdown()
+    print(f"加權指數 {mkt['date']:%Y-%m-%d} 收盤 {mkt['close']:.2f}，"
+          f"{HIGH_DAYS}日高點 {mkt['high']:.2f}（{mkt['high_date']:%Y-%m-%d}），"
+          f"回檔 {mkt['dd']:.2f}%")
     uni = load_universe()
 
     # 先用股價篩（大幅減少後面要抓的檔數）
@@ -201,9 +223,15 @@ def main():
             f"投信買超佔成交量%": None if pct is None else round(pct, 2),
         })
 
+    DD = f"距{HIGH_DAYS}日高點跌幅%"
     df = pd.DataFrame(results)
     if not df.empty:
-        df = df.sort_values(f"距{HIGH_DAYS}日高點跌幅%", ascending=True).reset_index(drop=True)
+        df = df.sort_values(DD, ascending=True).reset_index(drop=True)
+        df.insert(3, "相對大盤", df[DD].apply(lambda x: "回檔小於大盤" if x < mkt["dd"] else "回檔大於大盤"))
+        df_small = df[df[DD] < mkt["dd"]].reset_index(drop=True)
+        df_large = df[df[DD] >= mkt["dd"]].reset_index(drop=True)
+    else:
+        df_small = df_large = df
 
     # ---------- 輸出 ----------
     os.makedirs(OUT_DIR, exist_ok=True)
@@ -216,14 +244,23 @@ def main():
         f.write(f"\n## {today.strftime('%Y-%m-%d %H:%M')} 執行結果\n\n")
         f.write(f"- 條件：股價 >= {MIN_PRICE:g}、投信近 {TRUST_DAYS} 日買超佔成交量 >= {MIN_TRUST_PCT:g}%、"
                 f"依距 {HIGH_DAYS} 日高點跌幅由小到大排序\n")
-        f.write(f"- 共 {len(df)} 檔\n\n")
-        if df.empty:
-            f.write("（無符合條件的股票）\n")
-        else:
-            f.write(df.to_markdown(index=False) + "\n")
-        f.write("\n---\n")
+        f.write(f"- 加權指數（{mkt['date']:%Y-%m-%d}）：收盤 {mkt['close']:.2f}，"
+                f"{HIGH_DAYS} 日高點 {mkt['high']:.2f}（{mkt['high_date']:%Y-%m-%d}），"
+                f"**回檔 {mkt['dd']:.2f}%**\n")
+        f.write(f"- 共 {len(df)} 檔（回檔小於大盤 {len(df_small)} 檔、回檔大於大盤 {len(df_large)} 檔）\n\n")
+        for title, part in ((f"### A. 回檔小於大盤（< {mkt['dd']:.2f}%）", df_small),
+                            (f"### B. 回檔大於大盤（>= {mkt['dd']:.2f}%）", df_large)):
+            f.write(title + "\n\n")
+            if part.empty:
+                f.write("（無）\n\n")
+            else:
+                f.write(part.drop(columns=["相對大盤"]).to_markdown(index=False) + "\n\n")
+        f.write("---\n")
 
-    print(df.to_string() if not df.empty else "無符合條件的股票")
+    print(f"\n=== A. 回檔小於大盤（< {mkt['dd']:.2f}%）===")
+    print(df_small.to_string() if not df_small.empty else "（無）")
+    print(f"\n=== B. 回檔大於大盤（>= {mkt['dd']:.2f}%）===")
+    print(df_large.to_string() if not df_large.empty else "（無）")
     print(f"已輸出 {csv_path}，並附加到 {MD_FILE}")
 
 
